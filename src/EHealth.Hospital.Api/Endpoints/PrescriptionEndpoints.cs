@@ -118,6 +118,9 @@ public static class PrescriptionEndpoints
                 RefSiblings: recordProof.RefSiblings,
                 RefPathBits: recordProof.RefPathBits,
                 RefIsActive: recordProof.RefIsActive,
+                AllergyCount: recordProof.AllergyCount,
+                PaddingSiblings: recordProof.PaddingSiblings,
+                PaddingPathBits: recordProof.PaddingPathBits,
                 ContraindicationRoot: contra.ContraindicationRoot,
                 ContraProofs: contra.ContraProofs,
                 LabRecordRoot: lab.LabRecordRoot,
@@ -533,12 +536,17 @@ public static class PrescriptionEndpoints
         string[] Allergies,
         string[]? Substances, string? PatientRecordRoot,
         string[]? RefLeaf, string[][]? RefSiblings, int[][]? RefPathBits, int[]? RefIsActive,
+        // Allergy-count commitment: the circuit derives slot activation from AllergyCount and
+        // proves the zero leaf sits at that index, so these must reach the prover or Policy 2
+        // cannot be enforced at all.
+        int AllergyCount, string[]? PaddingSiblings, int[]? PaddingPathBits,
         string? ContraindicationRoot, ContraProof[]? ContraProofs,
         string? LabRecordRoot, LabResultDto[] LabResults, PolicyDto[] Policies);
 
     private record PatientRecordProof(
         string[] Substances, int[] SubstanceIds, string PatientRecordRoot,
-        string[] RefLeaf, string[][] RefSiblings, int[][] RefPathBits, int[] RefIsActive);
+        string[] RefLeaf, string[][] RefSiblings, int[][] RefPathBits, int[] RefIsActive,
+        int AllergyCount, string[] PaddingSiblings, int[] PaddingPathBits);
 
     private record PatientRecordEnvelope(PatientRecordProof? Data);
 
