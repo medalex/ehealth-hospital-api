@@ -32,32 +32,46 @@ public static class PrescriptionEndpoints
         group.MapPost("/", async (CreatePrescriptionRequest req, AppDbContext db,
             IHttpClientFactory http, IConfiguration config) =>
         {
-            var doctor = await db.Doctors.FindAsync(req.DoctorId);
+            // PROBE BUILD ONLY — latency decomposition. Each external call is timed in the
+            // real caller, so the per-source figures are the hops this service actually makes
+            // rather than hops re-created from a bench. One log line per issuance, keyed by
+            // workflowId so runs can be correlated with the prover's own timing line.
+            var _t = new Dictionary<string, double>();
+            var _total = System.Diagnostics.Stopwatch.StartNew();
+            async Task<T> Timed<T>(string key, Func<Task<T>> f)
+            {
+                var sw = System.Diagnostics.Stopwatch.StartNew();
+                var r = await f();
+                _t[key] = sw.Elapsed.TotalMilliseconds;
+                return r;
+            }
+
+            var doctor = await Timed("db_doctor", () => db.Doctors.FindAsync(req.DoctorId).AsTask());
             if (doctor is null)
                 return Results.BadRequest(new { error = "Doctor not found" });
 
             // MFSSIA physician-access gate (ConsentAccessSet, ALL_MANDATORY):
             //   C-DOC-AUTH  — physician authenticated (in registry)
             //   C-DOC-AUTHZ — patient consent in DKG covers physician's organization
-            var access = await CheckPhysicianAccess(req.DoctorId, req.PatientId, http, config);
+            var access = await Timed("access", () => CheckPhysicianAccess(req.DoctorId, req.PatientId, http, config));
             if (!access.Access)
                 return Results.Json(new { error = access.Reason }, statusCode: 403);
 
             // Fetch patient allergies from local DB
-            var allergies = await db.AllergyRecords
+            var allergies = await Timed("db_allergies", () => db.AllergyRecords
                 .Where(a => a.PatientId == req.PatientId)
-                .ToListAsync();
+                .ToListAsync());
 
             // Semantic-interoperability gate (terminology): an allergy coded in a lab's local
             // vocabulary cannot be matched to a governed rx concept without an rx:alignsTo axiom
             // in theory T. Resolve each non-canonical code via mfssia; a missing alignment is
             // auto-escalated to the DAO and blocks the prescription until it is voted in.
-            var termConflict = await CheckTerminologyConflicts(allergies, http, config);
+            var termConflict = await Timed("terminology", () => CheckTerminologyConflicts(allergies, http, config));
             if (termConflict is not null)
                 return Results.Json(termConflict, statusCode: 409);
 
             // Fetch lab record (root + membership proofs) from the MFSSIA lab-record registry.
-            var lab = await FetchLabResults(req.PatientId, http, config);
+            var lab = await Timed("mfssia_lab", () => FetchLabResults(req.PatientId, http, config));
             if (lab is null)
                 return Results.Json(
                     new { error = "MFSSIA lab-record registry unavailable" },
@@ -67,15 +81,15 @@ public static class PrescriptionEndpoints
             // different unit scales. Normalise every measurement onto the governed scale
             // (theory T). If a unit has no numeric bridge, mfssia auto-escalates it to the
             // DAO and we block the prescription until the bridge is voted in and published.
-            var conflict = await CheckLabConflicts(lab.Results, http, config);
+            var conflict = await Timed("bridges", () => CheckLabConflicts(lab.Results, http, config));
             if (conflict is not null)
                 return Results.Json(conflict, statusCode: 409);
 
             // Fetch ZKP public params (clinical policies) from mfssia-ehealth
-            var policies = await FetchPolicies(http, config);
+            var policies = await Timed("mfssia_policies", () => FetchPolicies(http, config));
 
             // Fetch physician Merkle proof from MFSSIA registry (credential hash + siblings + pathBits + root)
-            var credProof = await FetchCredentialProofFromMfssia(req.DoctorId, http, config);
+            var credProof = await Timed("mfssia_credential", () => FetchCredentialProofFromMfssia(req.DoctorId, http, config));
             if (credProof is null)
                 return Results.Json(
                     new { error = $"Doctor {req.DoctorId} not found in MFSSIA physician registry" },
@@ -83,7 +97,7 @@ public static class PrescriptionEndpoints
 
             // Fetch the patient-record Merkle proof from MFSSIA (allergy tree built from DKG,
             // leaf bound to patientId). MFSSIA is authoritative — required, no local fallback.
-            var recordProof = await FetchPatientRecordProof(req.PatientId, http, config);
+            var recordProof = await Timed("mfssia_patient_record", () => FetchPatientRecordProof(req.PatientId, http, config));
             if (recordProof is null)
                 return Results.Json(
                     new { error = "MFSSIA patient-record registry unavailable — cannot anchor patient allergies" },
@@ -92,7 +106,7 @@ public static class PrescriptionEndpoints
             // Fetch the committed contraindication closure proof from MFSSIA (root +
             // per-allergy membership for the prescribed drug). Required — the circuit binds
             // P2 to this root, so the prover cannot fabricate the contraindication.
-            var contra = await FetchContraindicationProofs(recordProof.SubstanceIds, req.DrugId, http, config);
+            var contra = await Timed("mfssia_contraindication", () => FetchContraindicationProofs(recordProof.SubstanceIds, req.DrugId, http, config));
             if (contra is null)
                 return Results.Json(
                     new { error = "MFSSIA contraindication registry unavailable" },
@@ -128,7 +142,7 @@ public static class PrescriptionEndpoints
             );
 
             // Call ZKP prover service
-            var zkpResult = await CallZkpProver(proofRequest, http, config);
+            var zkpResult = await Timed("prover", () => CallZkpProver(proofRequest, http, config));
 
             var prescription = new Prescription
             {
@@ -146,7 +160,14 @@ public static class PrescriptionEndpoints
             };
 
             db.Prescriptions.Add(prescription);
-            await db.SaveChangesAsync();
+            await Timed("db_save", () => db.SaveChangesAsync());
+
+            _total.Stop();
+            var _attributed = _t.Values.Sum();
+            Console.WriteLine($"[timing] wf={req.WorkflowId} " +
+                string.Join(" ", _t.Select(kv => $"{kv.Key}={kv.Value:F1}")) +
+                $" attributed={_attributed:F1} total={_total.Elapsed.TotalMilliseconds:F1}" +
+                $" residual={_total.Elapsed.TotalMilliseconds - _attributed:F1}");
 
             // ZKP acceptance gate. Only an accepted proof yields an *issued* prescription that
             // may be forwarded to the pharmacy. A rejected decision is still persisted as a
