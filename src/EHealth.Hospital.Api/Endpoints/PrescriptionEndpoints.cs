@@ -183,9 +183,9 @@ public static class PrescriptionEndpoints
             if (!resp.IsSuccessStatusCode)
                 return new AccessDecision(false, $"MFSSIA access check unavailable (HTTP {(int)resp.StatusCode})");
 
-            // MFSSIA wraps the decision: { success, message, data: { access, authz, reason, ... } }
+            // The decision itself: { access, authz, reason, ... }
             var root = await resp.Content.ReadFromJsonAsync<JsonElement>();
-            if (!root.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Object)
+            if (!Mfssia.TryUnwrap(root, out var data))
                 return new AccessDecision(false, "MFSSIA returned no access decision");
 
             var access = data.TryGetProperty("access", out var a) && a.ValueKind == JsonValueKind.True;
@@ -212,9 +212,8 @@ public static class PrescriptionEndpoints
             var client = http.CreateClient();
             var root = await client.GetFromJsonAsync<JsonElement>($"{mfssiaUrl}/lab-record/{patientId}");
 
-            // MFSSIA wraps payloads: { success, data: { labRecordRoot, measurements: [...] } }
-            if (!root.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Object)
-                return null;
+            // The payload is { labRecordRoot, measurements: [...] }.
+            if (!Mfssia.TryUnwrap(root, out var data)) return null;
             if (!data.TryGetProperty("labRecordRoot", out var rootEl)) return null;
 
             var measurements = data.TryGetProperty("measurements", out var ms) && ms.ValueKind == JsonValueKind.Array
@@ -243,7 +242,7 @@ public static class PrescriptionEndpoints
     // mfssia. Returns null when all codes align; otherwise returns a conflict payload (the
     // unaligned code + the DAO proposal mfssia opened) to surface as HTTP 409. SNOMED-CT is
     // treated as canonical and skipped.
-    private static async Task<object?> CheckTerminologyConflicts(
+    private static async Task<TerminologyConflict?> CheckTerminologyConflicts(
         List<AllergyRecord> allergies, IHttpClientFactory http, IConfiguration config)
     {
         var mfssiaUrl = Mfssia.BaseUrl(config);
@@ -273,18 +272,12 @@ public static class PrescriptionEndpoints
                 && esc.TryGetProperty("proposalId", out var pid) && pid.ValueKind == JsonValueKind.Number)
                 proposalId = pid.GetInt32();
 
-            return new
-            {
-                error = $"Terminological conflict on allergy '{a.Substance}': code '{a.CodeSystem}:{a.SnomedCode}' has no alignment to a governed concept.",
-                conflict = true,
-                conflictType = "terminology",
-                substance = a.Substance,
-                codeSystem = a.CodeSystem,
-                code = a.SnomedCode,
-                escalatedToDao = proposalId is not null,
-                proposalId,
-                resolution = "Approve the auto-created alignment proposal in the DAO, publish it, then re-issue the prescription.",
-            };
+            return new TerminologyConflict(
+                Error: $"Terminological conflict on allergy '{a.Substance}': code '{a.CodeSystem}:{a.SnomedCode}' has no alignment to a governed concept.",
+                Substance: a.Substance,
+                CodeSystem: a.CodeSystem,
+                Code: a.SnomedCode,
+                ProposalId: proposalId);
         }
 
         return null;
@@ -293,7 +286,7 @@ public static class PrescriptionEndpoints
     // Normalises each lab measurement onto the governed scale via mfssia. Returns null when
     // every value reconciles; otherwise returns a conflict payload (the metric, the two
     // reporting labs + units, and the DAO proposal mfssia opened) to surface as HTTP 409.
-    private static async Task<object?> CheckLabConflicts(
+    private static async Task<LabUnitConflict?> CheckLabConflicts(
         LabResultDto[] results, IHttpClientFactory http, IConfiguration config)
     {
         var mfssiaUrl = Mfssia.BaseUrl(config);
@@ -327,20 +320,15 @@ public static class PrescriptionEndpoints
             // Name every lab that reported this metric — that is the "two labs disagree" story.
             var sources = results
                 .Where(r => r.Metric == m.Metric)
-                .Select(r => new { lab = r.MeasuredBy, value = r.Value, unit = r.Unit })
+                .Select(r => new LabReading(r.MeasuredBy, r.Value, r.Unit))
                 .ToArray();
 
-            return new
-            {
-                error = $"Semantic conflict on '{m.Metric}': '{m.Unit}' has no numeric bridge to the governed scale '{governedUnit}'.",
-                conflict = true,
-                metric = m.Metric,
-                governedUnit,
-                reportedBy = sources,
-                escalatedToDao = proposalId is not null,
-                proposalId,
-                resolution = "Approve the auto-created bridge proposal in the DAO, publish it, then re-issue the prescription.",
-            };
+            return new LabUnitConflict(
+                Error: $"Semantic conflict on '{m.Metric}': '{m.Unit}' has no numeric bridge to the governed scale '{governedUnit}'.",
+                Metric: m.Metric,
+                GovernedUnit: governedUnit,
+                ReportedBy: sources,
+                ProposalId: proposalId);
         }
 
         return null;
@@ -354,11 +342,11 @@ public static class PrescriptionEndpoints
             var mfssiaUrl = Mfssia.BaseUrl(config);
             var client = http.CreateClient();
 
-            // Actual response structure: { success, data: { data: [...] } }
+            // The policy list sits one level deeper than the usual envelope: data: { data: [...] }
             var root = await client.GetFromJsonAsync<JsonElement>(
                 $"{mfssiaUrl}/rx-governance/policies");
 
-            if (!root.TryGetProperty("data", out var outer) ||
+            if (!Mfssia.TryUnwrap(root, out var outer) ||
                 !outer.TryGetProperty("data", out var inner) ||
                 inner.ValueKind != JsonValueKind.Array)
                 return [];
@@ -423,9 +411,8 @@ public static class PrescriptionEndpoints
             var rootResp = await client.GetFromJsonAsync<JsonElement>(
                 $"{mfssiaUrl}/physician-registry/merkle-root");
 
-            // MFSSIA wraps payloads: { success, message, data: {...} }
-            if (!proofResp.TryGetProperty("data", out var proof) || proof.ValueKind != JsonValueKind.Object) return null;
-            if (!rootResp.TryGetProperty("data", out var rootData) || rootData.ValueKind != JsonValueKind.Object) return null;
+            if (!Mfssia.TryUnwrap(proofResp, out var proof)) return null;
+            if (!Mfssia.TryUnwrap(rootResp, out var rootData)) return null;
 
             if (!proof.TryGetProperty("credentialHash", out var hash)) return null;
             if (!proof.TryGetProperty("siblings", out var sibs)) return null;
@@ -469,7 +456,7 @@ public static class PrescriptionEndpoints
             var client = http.CreateClient();
 
             var rootResp = await client.GetFromJsonAsync<JsonElement>($"{mfssiaUrl}/contraindication/root");
-            if (!rootResp.TryGetProperty("data", out var rootData) ||
+            if (!Mfssia.TryUnwrap(rootResp, out var rootData) ||
                 !rootData.TryGetProperty("contraindicationRoot", out var rootEl))
                 return null;
             var root = rootEl.GetString()!;
@@ -479,7 +466,7 @@ public static class PrescriptionEndpoints
             {
                 var resp = await client.GetFromJsonAsync<JsonElement>(
                     $"{mfssiaUrl}/contraindication/proof?substance={s}&drug={drugId}");
-                if (!resp.TryGetProperty("data", out var d) || d.ValueKind != JsonValueKind.Object) return null;
+                if (!Mfssia.TryUnwrap(resp, out var d)) return null;
                 proofs.Add(new ContraProof(
                     Value: d.GetProperty("value").GetInt32(),
                     Siblings: d.GetProperty("siblings").EnumerateArray().Select(x => x.GetString()!).ToArray(),
@@ -505,6 +492,30 @@ public static class PrescriptionEndpoints
         }
         catch { return null; }
     }
+
+    // A semantic-interoperability conflict, returned as 409. Both shapes are consumed by the
+    // hospital app's conflictHtml(), which reads error/substance/metric/proposalId.
+    private record TerminologyConflict(
+        string Error, string Substance, string CodeSystem, string Code, int? ProposalId)
+    {
+        public bool Conflict => true;
+        public string ConflictType => "terminology";
+        public bool EscalatedToDao => ProposalId is not null;
+        public string Resolution =>
+            "Approve the auto-created alignment proposal in the DAO, publish it, then re-issue the prescription.";
+    }
+
+    private record LabUnitConflict(
+        string Error, string Metric, string? GovernedUnit, LabReading[] ReportedBy, int? ProposalId)
+    {
+        public bool Conflict => true;
+        public bool EscalatedToDao => ProposalId is not null;
+        public string Resolution =>
+            "Approve the auto-created bridge proposal in the DAO, publish it, then re-issue the prescription.";
+    }
+
+    // One lab's reading of a metric — named so the "two labs disagree" story is legible.
+    private record LabReading(string Lab, decimal Value, string Unit);
 
     // DTOs for inter-service communication
     private record CreatePrescriptionRequest(
