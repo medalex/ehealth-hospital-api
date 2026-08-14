@@ -174,7 +174,7 @@ public static class PrescriptionEndpoints
     {
         try
         {
-            var mfssiaUrl = config["MfssiaUrl"] ?? "http://mfssia-ehealth:4000/api";
+            var mfssiaUrl = Mfssia.BaseUrl(config);
             var client = http.CreateClient();
             var resp = await client.PostAsJsonAsync(
                 $"{mfssiaUrl}/physician-access/check",
@@ -208,7 +208,7 @@ public static class PrescriptionEndpoints
     {
         try
         {
-            var mfssiaUrl = config["MfssiaUrl"] ?? "http://mfssia-ehealth:4000/api";
+            var mfssiaUrl = Mfssia.BaseUrl(config);
             var client = http.CreateClient();
             var root = await client.GetFromJsonAsync<JsonElement>($"{mfssiaUrl}/lab-record/{patientId}");
 
@@ -246,7 +246,7 @@ public static class PrescriptionEndpoints
     private static async Task<object?> CheckTerminologyConflicts(
         List<AllergyRecord> allergies, IHttpClientFactory http, IConfiguration config)
     {
-        var mfssiaUrl = config["MfssiaUrl"] ?? "http://mfssia-ehealth:4000/api";
+        var mfssiaUrl = Mfssia.BaseUrl(config);
         var client = http.CreateClient();
 
         foreach (var a in allergies.Where(x =>
@@ -296,7 +296,7 @@ public static class PrescriptionEndpoints
     private static async Task<object?> CheckLabConflicts(
         LabResultDto[] results, IHttpClientFactory http, IConfiguration config)
     {
-        var mfssiaUrl = config["MfssiaUrl"] ?? "http://mfssia-ehealth:4000/api";
+        var mfssiaUrl = Mfssia.BaseUrl(config);
         var client = http.CreateClient();
 
         foreach (var m in results.Where(r => !string.IsNullOrWhiteSpace(r.Unit)))
@@ -351,7 +351,7 @@ public static class PrescriptionEndpoints
     {
         try
         {
-            var mfssiaUrl = config["MfssiaUrl"] ?? "http://mfssia-ehealth:4000/api";
+            var mfssiaUrl = Mfssia.BaseUrl(config);
             var client = http.CreateClient();
 
             // Actual response structure: { success, data: { data: [...] } }
@@ -415,7 +415,7 @@ public static class PrescriptionEndpoints
     {
         try
         {
-            var mfssiaUrl = config["MfssiaUrl"] ?? "http://mfssia-ehealth:4000/api";
+            var mfssiaUrl = Mfssia.BaseUrl(config);
             var client = http.CreateClient();
 
             var proofResp = await client.GetFromJsonAsync<JsonElement>(
@@ -449,7 +449,7 @@ public static class PrescriptionEndpoints
     {
         try
         {
-            var mfssiaUrl = config["MfssiaUrl"] ?? "http://mfssia-ehealth:4000/api";
+            var mfssiaUrl = Mfssia.BaseUrl(config);
             var client = http.CreateClient();
             var env = await client.GetFromJsonAsync<PatientRecordEnvelope>(
                 $"{mfssiaUrl}/patient-record/{patientId}/proof");
@@ -465,7 +465,7 @@ public static class PrescriptionEndpoints
     {
         try
         {
-            var mfssiaUrl = config["MfssiaUrl"] ?? "http://mfssia-ehealth:4000/api";
+            var mfssiaUrl = Mfssia.BaseUrl(config);
             var client = http.CreateClient();
 
             var rootResp = await client.GetFromJsonAsync<JsonElement>($"{mfssiaUrl}/contraindication/root");

@@ -62,7 +62,7 @@ public static class AllergyEndpoints
     {
         try
         {
-            var mfssiaUrl = config["MfssiaUrl"] ?? "http://mfssia-ehealth:4000/api";
+            var mfssiaUrl = Mfssia.BaseUrl(config);
             var client = http.CreateClient();
 
             // JSON-LD aligned to the rx: ontology TBox (rx:Allergy: hasPatient/hasSubstance
