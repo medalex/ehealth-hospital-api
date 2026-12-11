@@ -6,7 +6,8 @@ using Microsoft.EntityFrameworkCore;
 var builder = WebApplication.CreateBuilder(args);
 
 builder.Services.AddDbContext<AppDbContext>(opt =>
-    opt.UseSqlite("Data Source=data.db"));
+    // ConnectionStrings:Default points the database elsewhere, e.g. at a file seeded for the evaluation.
+    opt.UseSqlite(builder.Configuration.GetConnectionString("Default") ?? "Data Source=data.db"));
 
 builder.Services.AddHttpClient();
 builder.Services.AddSingleton(SourceKey.FromConfig(builder.Configuration));
