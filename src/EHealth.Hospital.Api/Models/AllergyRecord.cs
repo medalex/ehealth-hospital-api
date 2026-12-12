@@ -11,7 +11,6 @@ public class AllergyRecord
     // reconciled to a governed rx concept via an rx:alignsTo axiom, or the prescription
     // flow raises a terminological conflict and escalates to the DAO.
     public string CodeSystem { get; set; } = "SNOMED-CT";
-    public string Source { get; set; } = default!;     // hospital / lab name
     public DateTime RecordedAt { get; set; } = DateTime.UtcNow;
     public string? DkgUal { get; set; }
 }

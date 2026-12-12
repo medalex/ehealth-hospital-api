@@ -1,6 +1,8 @@
 using EHealth.Hospital.Data;
 using EHealth.Hospital.Models;
 using Microsoft.EntityFrameworkCore;
+using System.Security.Claims;
+using System.Security.Cryptography;
 using System.Text.Json;
 
 namespace EHealth.Hospital.Endpoints;
@@ -9,10 +11,17 @@ public static class PrescriptionEndpoints
 {
     public static void Map(WebApplication app)
     {
-        var group = app.MapGroup("/api/prescriptions").WithTags("Prescriptions");
+        var group = app.MapGroup("/api/prescriptions").WithTags("Prescriptions")
+            .RequireAuthorization(UiAccessToken.Policy);
 
         group.MapGet("/", async (AppDbContext db) =>
             await db.Prescriptions.OrderByDescending(p => p.CreatedAt).ToListAsync());
+
+        group.MapGet("/patient/{patientId:guid}", async (Guid patientId, AppDbContext db) =>
+            await db.Prescriptions
+                .Where(p => p.PatientId == patientId)
+                .OrderByDescending(p => p.CreatedAt)
+                .ToListAsync());
 
         group.MapGet("/{id:guid}", async (Guid id, AppDbContext db) =>
             await db.Prescriptions.FindAsync(id) is { } p
@@ -29,17 +38,22 @@ public static class PrescriptionEndpoints
         });
 
         // Main endpoint: create prescription → triggers ZKP proof generation
-        group.MapPost("/", async (CreatePrescriptionRequest req, AppDbContext db,
+        group.MapPost("/", async (CreatePrescriptionRequest req, ClaimsPrincipal user, AppDbContext db,
             IHttpClientFactory http, IConfiguration config) =>
         {
-            var doctor = await db.Doctors.FindAsync(req.DoctorId);
+            // The doctor is the one signed in (the access token): a doctor prescribes in their own name only.
+            var doctorId = UiAccessToken.DoctorId(user);
+            if (req.DoctorId != Guid.Empty && req.DoctorId != doctorId)
+                return Results.Json(new { error = "A doctor prescribes in their own name only" }, statusCode: 403);
+
+            var doctor = await db.Doctors.FindAsync(doctorId);
             if (doctor is null)
                 return Results.BadRequest(new { error = "Doctor not found" });
 
             // MFSSIA physician-access gate (ConsentAccessSet, ALL_MANDATORY):
             //   C-DOC-AUTH  — physician authenticated (in registry)
             //   C-DOC-AUTHZ — patient consent in DKG covers physician's organization
-            var access = await CheckPhysicianAccess(req.DoctorId, req.PatientId, http, config);
+            var access = await CheckPhysicianAccess(doctorId, req.PatientId, http, config);
             if (!access.Access)
                 return Results.Json(new { error = access.Reason }, statusCode: 403);
 
@@ -75,10 +89,10 @@ public static class PrescriptionEndpoints
             var policies = await FetchPolicies(http, config);
 
             // Fetch physician Merkle proof from MFSSIA registry (credential hash + siblings + pathBits + root)
-            var credProof = await FetchCredentialProofFromMfssia(req.DoctorId, http, config);
+            var credProof = await FetchCredentialProofFromMfssia(doctorId, http, config);
             if (credProof is null)
                 return Results.Json(
-                    new { error = $"Doctor {req.DoctorId} not found in MFSSIA physician registry" },
+                    new { error = $"Doctor {doctorId} not found in MFSSIA physician registry" },
                     statusCode: 403);
 
             // Fetch the patient-record Merkle proof from MFSSIA (allergy tree built from DKG,
@@ -108,7 +122,9 @@ public static class PrescriptionEndpoints
                 PatientId: req.PatientId,
                 DrugIds: [req.DrugId],
                 Dosages: [req.Dosage],
-                WorkflowId: req.WorkflowId,
+                // The proof's nonce is Poseidon(workflowId): one number per issuance binds the proof to
+                // it. A caller may give its own; otherwise a fresh random one is taken.
+                WorkflowId: req.WorkflowId ?? RandomNumberGenerator.GetInt32(1, int.MaxValue),
                 PrescriptionIssuedAt: DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
                 Allergies: allergies.Select(a => a.Substance).ToArray(),
                 Substances: recordProof.Substances,
@@ -133,7 +149,7 @@ public static class PrescriptionEndpoints
             var prescription = new Prescription
             {
                 Id = Guid.NewGuid(),
-                DoctorId = req.DoctorId,
+                DoctorId = doctorId,
                 PatientId = req.PatientId,
                 DrugId = req.DrugId,
                 Dosage = req.Dosage,
@@ -521,7 +537,7 @@ public static class PrescriptionEndpoints
     private record CreatePrescriptionRequest(
         Guid DoctorId, Guid PatientId,
         int DrugId, string Dosage,
-        int WorkflowId);
+        int? WorkflowId);
 
     // Lab measurement + lab-record membership proof from the MFSSIA lab-record registry.
     public record LabResultDto(

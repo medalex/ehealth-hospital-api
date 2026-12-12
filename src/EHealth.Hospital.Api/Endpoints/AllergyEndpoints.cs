@@ -8,7 +8,8 @@ public static class AllergyEndpoints
 {
     public static void Map(WebApplication app)
     {
-        var group = app.MapGroup("/api/allergies").WithTags("Allergies");
+        var group = app.MapGroup("/api/allergies").WithTags("Allergies")
+            .RequireAuthorization(UiAccessToken.Policy);
 
         group.MapGet("/", async (AppDbContext db) =>
             await db.AllergyRecords.OrderByDescending(a => a.RecordedAt).ToListAsync());
@@ -16,6 +17,7 @@ public static class AllergyEndpoints
         group.MapGet("/patient/{patientId:guid}", async (Guid patientId, AppDbContext db) =>
             await db.AllergyRecords
                 .Where(a => a.PatientId == patientId)
+                .OrderByDescending(a => a.RecordedAt)
                 .ToListAsync());
 
         group.MapPost("/", async (AllergyRecord allergy, AppDbContext db,
@@ -27,8 +29,9 @@ public static class AllergyEndpoints
                 return Results.BadRequest(new { error = "Substance is required" });
             if (string.IsNullOrWhiteSpace(allergy.SnomedCode))
                 return Results.BadRequest(new { error = "SnomedCode is required" });
-            if (string.IsNullOrWhiteSpace(allergy.Source))
-                return Results.BadRequest(new { error = "Source is required" });
+            // The hospital is the source of what its doctors record, known by its custodian id.
+            if (config[MfssiaAccessToken.CustodianConfigKey] is not { Length: > 0 } custodianId)
+                return Results.Json(new { error = "The hospital has no CustodianId configured" }, statusCode: 503);
 
             allergy.Id = Guid.NewGuid();
             allergy.RecordedAt = DateTime.UtcNow;
@@ -37,7 +40,7 @@ public static class AllergyEndpoints
             await db.SaveChangesAsync();
 
             // Publish Turtle RDF commitment to DKG
-            var ual = await PublishToDkg(allergy, http, config);
+            var ual = await PublishToDkg(allergy, custodianId, http, config);
             if (ual is not null)
             {
                 allergy.DkgUal = ual;
@@ -58,7 +61,7 @@ public static class AllergyEndpoints
     }
 
     private static async Task<string?> PublishToDkg(
-        AllergyRecord allergy, IHttpClientFactory http, IConfiguration config)
+        AllergyRecord allergy, string custodianId, IHttpClientFactory http, IConfiguration config)
     {
         try
         {
@@ -67,7 +70,6 @@ public static class AllergyEndpoints
 
             // JSON-LD aligned to the rx: ontology TBox (rx:Allergy: hasPatient/hasSubstance
             // as IRIs, snomedCode literal, hasSource/hasTimestamp).
-            var sourceSlug = allergy.Source.Trim().Replace(" ", "-").ToLowerInvariant();
             var response = await client.PostAsJsonAsync($"{mfssiaUrl}/rdf/jsonld", new
             {
                 id = $"urn:hospital:allergy:{allergy.Id}",
@@ -76,7 +78,7 @@ public static class AllergyEndpoints
                 {
                     ["hasPatient"] = $"urn:patient:{allergy.PatientId}",
                     ["hasSubstance"] = $"rx:{allergy.Substance}",
-                    ["hasSource"] = $"urn:org:{sourceSlug}",
+                    ["hasSource"] = $"urn:org:{custodianId}",
                 },
                 literals = new Dictionary<string, string>
                 {

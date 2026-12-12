@@ -1,3 +1,6 @@
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
+using System.Text.Json;
 using EHealth.Hospital.Data;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
@@ -18,6 +21,9 @@ public class TestFactory : WebApplicationFactory<Program>
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
+        // Allergies and lab results are recorded with the hospital as their source, by its custodian id.
+        builder.UseSetting(MfssiaAccessToken.CustodianConfigKey, "hospital-test");
+
         builder.ConfigureServices(services =>
         {
             var toRemove = services
@@ -30,6 +36,18 @@ public class TestFactory : WebApplicationFactory<Program>
             services.AddDbContext<AppDbContext>(opt =>
                 opt.UseSqlite(_connection));
         });
+    }
+
+    // A client signed in as a seeded doctor (demo password), sending its access token with every request.
+    public HttpClient CreateSignedInClient(string login = "j.wilson")
+    {
+        var client = CreateClient();
+        var response = client.PostAsJsonAsync("/auth/login", new { login, password = "demo" }).GetAwaiter().GetResult();
+        response.EnsureSuccessStatusCode();
+        var token = response.Content.ReadFromJsonAsync<JsonElement>().GetAwaiter().GetResult()
+            .GetProperty("accessToken").GetString();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        return client;
     }
 
     protected override void Dispose(bool disposing)

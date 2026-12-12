@@ -13,7 +13,7 @@ public class AllergyEndpointsTests : IDisposable
 
     public AllergyEndpointsTests()
     {
-        _client = _factory.CreateClient();
+        _client = _factory.CreateSignedInClient();
     }
 
     [Fact]
@@ -22,7 +22,7 @@ public class AllergyEndpointsTests : IDisposable
         // No allergies are seeded — add one, then read it back.
         await _client.PostAsJsonAsync("/api/allergies", new AllergyRecord
         {
-            PatientId = PatientId, Substance = "Penicillin", SnomedCode = "372687004", Source = "St. Mary's Hospital"
+            PatientId = PatientId, Substance = "Penicillin", SnomedCode = "372687004"
         });
 
         var response = await _client.GetAsync($"/api/allergies/patient/{PatientId}");
@@ -51,7 +51,6 @@ public class AllergyEndpointsTests : IDisposable
             PatientId = PatientId,
             Substance = "Aspirin",
             SnomedCode = "293586001",
-            Source = "Test Hospital"
         };
 
         var response = await _client.PostAsJsonAsync("/api/allergies", newAllergy);
@@ -68,7 +67,7 @@ public class AllergyEndpointsTests : IDisposable
         // Nothing is seeded — create an allergy, then delete it.
         var created = await (await _client.PostAsJsonAsync("/api/allergies", new AllergyRecord
         {
-            PatientId = PatientId, Substance = "Aspirin", SnomedCode = "293586001", Source = "St. Mary's Hospital"
+            PatientId = PatientId, Substance = "Aspirin", SnomedCode = "293586001"
         })).Content.ReadFromJsonAsync<AllergyRecord>();
 
         var response = await _client.DeleteAsync($"/api/allergies/{created!.Id}");

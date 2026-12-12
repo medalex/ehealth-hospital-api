@@ -4,15 +4,15 @@ namespace EHealth.Hospital;
 
 // Patient records given out to outside requesters, only with an MFSSIA access token (see MfssiaAccessToken).
 // Every source answers the same request, whatever it holds:
-//   GET /records?patientDid=...[&type=allergy|lab_result|note][&metric=...][&from=...][&to=...]
+//   GET /records?patientDid=...[&type=allergy|lab_result|note|document][&metric=...][&from=...][&to=...]
 // type narrows to one record type (default: all of them), metric narrows lab_result to one metric (and implies
 // type lab_result), from and to (ISO 8601) narrow the period. For every type asked for of which the source
 // finds no record, the answer carries a signed absence statement (see AbsenceStatements): allergy, note,
-// lab_result, or lab_result:<metric> when a metric was asked for. A type the source does not keep is one it
-// holds no record of.
+// document, lab_result, or lab_result:<metric> when a metric was asked for. A type the source does not keep is
+// one it holds no record of.
 public static class ExternalRecords
 {
-    public static readonly string[] Types = ["allergy", "lab_result", "note"];
+    public static readonly string[] Types = ["allergy", "lab_result", "note", "document"];
 
     // The records of one type of a patient held by the source, with their times; empty for a type it does not keep.
     public delegate Task<IReadOnlyList<(DateTime Time, object Record)>> Fetch(

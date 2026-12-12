@@ -12,7 +12,7 @@ public class DoctorEndpointsTests : IDisposable
 
     public DoctorEndpointsTests()
     {
-        _client = _factory.CreateClient();
+        _client = _factory.CreateSignedInClient();
     }
 
     [Fact]

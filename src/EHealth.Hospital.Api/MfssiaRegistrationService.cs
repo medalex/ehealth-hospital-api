@@ -5,13 +5,16 @@ using System.Text.Json;
 namespace EHealth.Hospital;
 
 // Registers this data source with MFSSIA (DataSourceRegistrationSet) once the service has started:
-//   C-SRC-1  POST /source-registration/challenge with the DID (SourceDid) and the public key of SourceKey
+//   C-SRC-1  POST /source-registration/challenge with the DID (SourceDid), the name (SourceName, default
+//            CustodianId) and the public key of SourceKey; the name is the one the source is mentioned by in
+//            records (e.g. "Lab B"), which MFSSIA keeps in its directory of sources
 //   C-SRC-2  POST /source-registration/response with the ES256 signature of the nonce MFSSIA answered with
 // Runs only when SourceDid is set. MFSSIA may still be starting, so a failed attempt is retried a few times;
 // if all fail, the error is logged and the service keeps running unregistered.
 public static class MfssiaRegistrationService
 {
     public const string DidConfigKey = "SourceDid";
+    public const string NameConfigKey = "SourceName";
     private const int Attempts = 5;
     private static readonly TimeSpan Pause = TimeSpan.FromSeconds(5);
 
@@ -19,11 +22,12 @@ public static class MfssiaRegistrationService
     {
         var did = app.Configuration[DidConfigKey];
         if (string.IsNullOrEmpty(did)) return;
+        var name = app.Configuration[NameConfigKey] ?? app.Configuration[MfssiaAccessToken.CustodianConfigKey] ?? did;
         app.Lifetime.ApplicationStarted.Register(() =>
-            _ = Task.Run(() => RegisterWithRetries(app.Services, did, app.Lifetime.ApplicationStopping)));
+            _ = Task.Run(() => RegisterWithRetries(app.Services, did, name, app.Lifetime.ApplicationStopping)));
     }
 
-    private static async Task RegisterWithRetries(IServiceProvider services, string did, CancellationToken ct)
+    private static async Task RegisterWithRetries(IServiceProvider services, string did, string name, CancellationToken ct)
     {
         var logger = services.GetRequiredService<ILoggerFactory>().CreateLogger(nameof(MfssiaRegistrationService));
         var mfssiaUrl = Mfssia.BaseUrl(services.GetRequiredService<IConfiguration>());
@@ -34,7 +38,7 @@ public static class MfssiaRegistrationService
             try
             {
                 var http = services.GetRequiredService<IHttpClientFactory>().CreateClient();
-                var kid = await RegisterAsync(http, mfssiaUrl, did, key, ct);
+                var kid = await RegisterAsync(http, mfssiaUrl, did, name, key, ct);
                 logger.LogInformation("Registered with MFSSIA as {Did}, key {Kid}", did, kid);
                 return;
             }
@@ -56,10 +60,10 @@ public static class MfssiaRegistrationService
 
     // Runs C-SRC-1 and C-SRC-2. Returns the kid of the registered key; throws with MFSSIA's answer otherwise.
     public static async Task<string> RegisterAsync(
-        HttpClient http, string mfssiaUrl, string did, SourceKey key, CancellationToken ct = default)
+        HttpClient http, string mfssiaUrl, string did, string name, SourceKey key, CancellationToken ct = default)
     {
         var challenge = await Post(http, $"{mfssiaUrl}/source-registration/challenge",
-            new { did, jwk = key.PublicJwk() }, "C-SRC-1", ct);
+            new { did, name, jwk = key.PublicJwk() }, "C-SRC-1", ct);
         var challengeId = challenge.GetProperty("challengeId").GetString();
         var nonce = challenge.GetProperty("nonce").GetString()!;
 

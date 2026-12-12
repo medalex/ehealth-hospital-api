@@ -8,7 +8,8 @@ public static class DoctorEndpoints
 {
     public static void Map(WebApplication app)
     {
-        var group = app.MapGroup("/api/doctors").WithTags("Doctors");
+        var group = app.MapGroup("/api/doctors").WithTags("Doctors")
+            .RequireAuthorization(UiAccessToken.Policy);
 
         group.MapGet("/", async (AppDbContext db) =>
             await db.Doctors.ToListAsync());

@@ -10,9 +10,12 @@ public class PrescriptionEndpointsTests : IDisposable
     private readonly TestFactory _factory = new();
     private readonly HttpClient _client;
 
+    // j.wilson, the doctor the client signs in as.
+    private static readonly Guid SignedInDoctorId = Guid.Parse("00000000-0000-0000-0002-000000000001");
+
     public PrescriptionEndpointsTests()
     {
-        _client = _factory.CreateClient();
+        _client = _factory.CreateSignedInClient();
     }
 
     [Fact]
@@ -34,11 +37,12 @@ public class PrescriptionEndpointsTests : IDisposable
     }
 
     [Fact]
-    public async Task PostPrescription_DoctorNotFound_ReturnsBadRequest()
+    public async Task PostPrescription_DoctorRemovedAfterSignIn_ReturnsBadRequest()
     {
+        Assert.Equal(HttpStatusCode.NoContent,
+            (await _client.DeleteAsync($"/api/doctors/{SignedInDoctorId}")).StatusCode);
         var request = new
         {
-            DoctorId = Guid.NewGuid(),
             PatientId = Guid.NewGuid(),
             DrugId = 1,
             Dosage = "500mg",
@@ -52,14 +56,39 @@ public class PrescriptionEndpointsTests : IDisposable
     }
 
     [Fact]
-    public async Task PostPrescription_DoctorNotInMfssiaRegistry_ReturnsForbidden()
+    public async Task PostPrescription_InTheNameOfAnotherDoctor_ReturnsForbidden()
     {
-        var doctors = await _client.GetFromJsonAsync<List<Doctor>>("/api/doctors");
-        var doctorId = doctors![0].Id;
-
         var request = new
         {
-            DoctorId = doctorId,
+            DoctorId = Guid.Parse("00000000-0000-0000-0002-000000000002"),
+            PatientId = Guid.NewGuid(),
+            DrugId = 1,
+            Dosage = "500mg",
+            PatientAge = 30,
+            WorkflowId = 1
+        };
+
+        var response = await _client.PostAsJsonAsync("/api/prescriptions", request);
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        Assert.Empty((await _client.GetFromJsonAsync<List<Prescription>>("/api/prescriptions"))!);
+    }
+
+    [Fact]
+    public async Task PostPrescription_WithoutSignIn_IsUnauthorized()
+    {
+        var response = await _factory.CreateClient().PostAsJsonAsync("/api/prescriptions",
+            new { PatientId = Guid.NewGuid(), DrugId = 1, Dosage = "500mg", WorkflowId = 1 });
+
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task PostPrescription_DoctorNotInMfssiaRegistry_ReturnsForbidden()
+    {
+        var request = new
+        {
+            DoctorId = SignedInDoctorId,
             PatientId = Guid.NewGuid(),
             DrugId = 1,
             Dosage = "500mg",

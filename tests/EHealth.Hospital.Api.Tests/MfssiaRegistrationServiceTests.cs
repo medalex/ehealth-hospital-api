@@ -11,17 +11,19 @@ public class MfssiaRegistrationServiceTests
 {
     private const string MfssiaUrl = "http://mfssia.test/api";
     private const string Did = "did:mfssia:source:lab-a";
+    private const string Name = "Lab A";
 
     [Fact]
-    public async Task RegisterAsync_StatesDidAndKey_AndSignsTheNonce()
+    public async Task RegisterAsync_StatesDidNameAndKey_AndSignsTheNonce()
     {
         using var key = SourceKey.Load(null);
         var mfssia = new MfssiaStub();
 
-        var kid = await MfssiaRegistrationService.RegisterAsync(new HttpClient(mfssia), MfssiaUrl, Did, key);
+        var kid = await MfssiaRegistrationService.RegisterAsync(new HttpClient(mfssia), MfssiaUrl, Did, Name, key);
 
         Assert.Equal(key.KeyId, kid);
         Assert.Equal(Did, mfssia.Did);
+        Assert.Equal(Name, mfssia.Name);
         Assert.Equal(key.KeyId, mfssia.Jwk!["kid"]!.GetValue<string>());
         Assert.Null(mfssia.Jwk["d"]);
         Assert.True(mfssia.SignatureVerified);
@@ -34,7 +36,7 @@ public class MfssiaRegistrationServiceTests
         var mfssia = new MfssiaStub { Refuse = true };
 
         var e = await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            MfssiaRegistrationService.RegisterAsync(new HttpClient(mfssia), MfssiaUrl, Did, key));
+            MfssiaRegistrationService.RegisterAsync(new HttpClient(mfssia), MfssiaUrl, Did, Name, key));
         Assert.Contains("C-SRC-2", e.Message);
     }
 
@@ -45,7 +47,7 @@ public class MfssiaRegistrationServiceTests
         var mfssia = new MfssiaStub { RejectChallenge = true };
 
         var e = await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            MfssiaRegistrationService.RegisterAsync(new HttpClient(mfssia), MfssiaUrl, Did, key));
+            MfssiaRegistrationService.RegisterAsync(new HttpClient(mfssia), MfssiaUrl, Did, Name, key));
         Assert.Contains("C-SRC-1", e.Message);
     }
 
@@ -57,6 +59,7 @@ public class MfssiaRegistrationServiceTests
         public bool Refuse { get; init; }
         public bool RejectChallenge { get; init; }
         public string? Did { get; private set; }
+        public string? Name { get; private set; }
         public JsonObject? Jwk { get; private set; }
         public bool SignatureVerified { get; private set; }
 
@@ -69,6 +72,7 @@ public class MfssiaRegistrationServiceTests
                     if (RejectChallenge)
                         return Json(HttpStatusCode.BadRequest, new { error = "invalid_registration", failedChallenge = "C-SRC-1" });
                     Did = body["did"]!.GetValue<string>();
+                    Name = body["name"]!.GetValue<string>();
                     Jwk = body["jwk"]!.AsObject();
                     return Json(HttpStatusCode.Created, Envelope(new
                     {
