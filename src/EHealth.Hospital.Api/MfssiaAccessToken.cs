@@ -77,15 +77,15 @@ public static class MfssiaAccessToken
             && Guid.TryParse(patientDid.AsSpan(PatientDidPrefix.Length), out patientId);
     }
 
-    // The answer to an outside requester; the same shape as the source mocks of the agent evaluation.
-    // Signed absence statements are not given yet.
-    public static object Response(IConfiguration config, string patientDid, IEnumerable<object> records) => new
+    // The answer to an outside requester: the records found and the signed absence statements.
+    public static object Response(IConfiguration config, string patientDid, IEnumerable<object> records,
+        IEnumerable<object> absenceStatements) => new
     {
         source = config[CustodianConfigKey],
         patientDid,
         respondedAt = Iso(DateTime.UtcNow),
         records,
-        absenceStatements = Array.Empty<object>(),
+        absenceStatements,
     };
 
     public static string Iso(DateTime t) =>

@@ -12,6 +12,7 @@ builder.Services.AddDbContext<AppDbContext>(opt =>
 builder.Services.AddHttpClient();
 builder.Services.AddSingleton(SourceKey.FromConfig(builder.Configuration));
 builder.Services.AddMfssiaAccess();
+builder.Services.AddSingleton<AbsenceStatements>();
 
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen(c =>
