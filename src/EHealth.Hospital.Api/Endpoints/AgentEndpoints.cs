@@ -6,7 +6,8 @@ namespace EHealth.Hospital.Endpoints;
 
 // The review agent: a service of its own (another vendor's), which the hospital calls with its key. Switched on and
 // off by configuration (ReviewAgent:Enabled). Switched off, a prescription is checked by the ZKP rules alone;
-// switched on, the physician can have it reviewed before issuing it.
+// switched on, the physician can have it reviewed before issuing it, on the agent profile the hospital chose
+// (ReviewAgent:Profile; not set: the agent's default).
 public static class AgentEndpoints
 {
     // The medications of the demo by drug id, as the policies name them.
@@ -43,6 +44,7 @@ public static class AgentEndpoints
                 patientId = req.PatientId,
                 medication,
                 dosage = req.Dosage,
+                profile = config["ReviewAgent:Profile"] is { Length: > 0 } profile ? profile : null,
             }, ct), ct);
         });
     }
