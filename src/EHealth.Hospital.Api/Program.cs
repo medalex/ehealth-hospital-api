@@ -15,6 +15,7 @@ builder.Services.AddSingleton(SourceKey.FromConfig(builder.Configuration));
 builder.Services.AddMfssiaAccess();
 builder.Services.AddUiAccess();
 builder.Services.AddSingleton<AbsenceStatements>();
+builder.Services.AddReviewAgent(builder.Configuration);
 
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen(c =>
@@ -57,6 +58,7 @@ DoctorEndpoints.Map(app);
 AllergyEndpoints.Map(app);
 LabResultEndpoints.Map(app);
 PrescriptionEndpoints.Map(app);
+AgentEndpoints.Map(app);
 ExternalAccessEndpoints.Map(app);
 
 // Liveness for the demo monitor: open, says only that the service answers.
