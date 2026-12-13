@@ -43,7 +43,7 @@ public class PrescriptionEndpointsTests : IDisposable
             (await _client.DeleteAsync($"/api/doctors/{SignedInDoctorId}")).StatusCode);
         var request = new
         {
-            PatientId = Guid.NewGuid(),
+            PatientId = PatientDid.New(),
             DrugId = 1,
             Dosage = "500mg",
             PatientAge = 30,
@@ -61,7 +61,7 @@ public class PrescriptionEndpointsTests : IDisposable
         var request = new
         {
             DoctorId = Guid.Parse("00000000-0000-0000-0002-000000000002"),
-            PatientId = Guid.NewGuid(),
+            PatientId = PatientDid.New(),
             DrugId = 1,
             Dosage = "500mg",
             PatientAge = 30,
@@ -78,7 +78,7 @@ public class PrescriptionEndpointsTests : IDisposable
     public async Task PostPrescription_WithoutSignIn_IsUnauthorized()
     {
         var response = await _factory.CreateClient().PostAsJsonAsync("/api/prescriptions",
-            new { PatientId = Guid.NewGuid(), DrugId = 1, Dosage = "500mg", WorkflowId = 1 });
+            new { PatientId = PatientDid.New(), DrugId = 1, Dosage = "500mg", WorkflowId = 1 });
 
         Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
     }
@@ -89,7 +89,7 @@ public class PrescriptionEndpointsTests : IDisposable
         var request = new
         {
             DoctorId = SignedInDoctorId,
-            PatientId = Guid.NewGuid(),
+            PatientId = PatientDid.New(),
             DrugId = 1,
             Dosage = "500mg",
             PatientAge = 30,

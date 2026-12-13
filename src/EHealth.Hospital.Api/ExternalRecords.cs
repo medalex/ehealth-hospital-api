@@ -16,10 +16,10 @@ public static class ExternalRecords
 
     // The records of one type of a patient held by the source, with their times; empty for a type it does not keep.
     public delegate Task<IReadOnlyList<(DateTime Time, object Record)>> Fetch(
-        IServiceProvider services, string type, Guid patientId, string? metric, DateTime? start, DateTime? end);
+        IServiceProvider services, string type, string patientId, string? metric, DateTime? start, DateTime? end);
 
     // patientKnown: whether the source knows the patient (default: any patient id is accepted).
-    public static void Map(WebApplication app, Fetch fetch, Func<IServiceProvider, Guid, Task<bool>>? patientKnown = null)
+    public static void Map(WebApplication app, Fetch fetch, Func<IServiceProvider, string, Task<bool>>? patientKnown = null)
     {
         app.MapGet("/records", async (string patientDid, string? type, string? metric, string? from, string? to,
                 HttpContext http, IConfiguration config, AbsenceStatements absence) =>
@@ -31,8 +31,8 @@ public static class ExternalRecords
                     return Results.BadRequest(new { error = "invalid_metric", reason = "metric narrows lab_result only" });
                 if (!AbsenceStatements.TryPeriod(from, to, out var start, out var end, out var error))
                     return Results.BadRequest(new { error = "invalid_period", reason = error });
-                if (!MfssiaAccessToken.TryPatientId(patientDid, out var patientId)
-                    || (patientKnown is not null && !await patientKnown(http.RequestServices, patientId)))
+                if (!PatientDid.IsValid(patientDid)
+                    || (patientKnown is not null && !await patientKnown(http.RequestServices, patientDid)))
                     return Results.NotFound(new { error = "unknown_patient", patientDid });
 
                 string[] types = type is not null ? [type] : metric is not null ? ["lab_result"] : Types;
@@ -40,7 +40,7 @@ public static class ExternalRecords
                 var absent = new List<JsonObject>();
                 foreach (var t in types)
                 {
-                    var records = await fetch(http.RequestServices, t, patientId, metric, start, end);
+                    var records = await fetch(http.RequestServices, t, patientDid, metric, start, end);
                     found.AddRange(records);
                     if (records.Count == 0)
                         absent.AddRange(absence.For(patientDid, t == "lab_result" && metric is not null ? $"lab_result:{metric}" : t, start, end));

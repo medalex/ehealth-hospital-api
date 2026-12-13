@@ -18,10 +18,6 @@ public static class MfssiaAccessToken
     public const string CustodianConfigKey = "CustodianId";
     public const string Policy = "MfssiaAccessToken";
 
-    // Patients are known to MFSSIA by DID and kept here by id. Until patients carry a DID of their own,
-    // the DID of a patient is did:mfssia:patient:<patient id>.
-    public const string PatientDidPrefix = "did:mfssia:patient:";
-
     private static readonly TimeSpan ClockSkew = TimeSpan.FromSeconds(30);
 
     // Ids (jti) of the tokens already used, until they expire; per process.
@@ -68,13 +64,6 @@ public static class MfssiaAccessToken
             return Refused("the access token was already used");
 
         return null;
-    }
-
-    public static bool TryPatientId(string patientDid, out Guid patientId)
-    {
-        patientId = default;
-        return patientDid.StartsWith(PatientDidPrefix, StringComparison.Ordinal)
-            && Guid.TryParse(patientDid.AsSpan(PatientDidPrefix.Length), out patientId);
     }
 
     // The answer to an outside requester: the records found and the signed absence statements.

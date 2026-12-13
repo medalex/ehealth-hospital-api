@@ -14,7 +14,7 @@ public static class AllergyEndpoints
         group.MapGet("/", async (AppDbContext db) =>
             await db.AllergyRecords.OrderByDescending(a => a.RecordedAt).ToListAsync());
 
-        group.MapGet("/patient/{patientId:guid}", async (Guid patientId, AppDbContext db) =>
+        group.MapGet("/patient/{patientId}", async (string patientId, AppDbContext db) =>
             await db.AllergyRecords
                 .Where(a => a.PatientId == patientId)
                 .OrderByDescending(a => a.RecordedAt)
@@ -23,8 +23,8 @@ public static class AllergyEndpoints
         group.MapPost("/", async (AllergyRecord allergy, AppDbContext db,
             IHttpClientFactory http, IConfiguration config) =>
         {
-            if (allergy.PatientId == Guid.Empty)
-                return Results.BadRequest(new { error = "PatientId is required" });
+            if (!PatientDid.IsValid(allergy.PatientId))
+                return Results.BadRequest(new { error = $"PatientId must be a DID {PatientDid.Prefix}<uuid>" });
             if (string.IsNullOrWhiteSpace(allergy.Substance))
                 return Results.BadRequest(new { error = "Substance is required" });
             if (string.IsNullOrWhiteSpace(allergy.SnomedCode))
@@ -76,7 +76,7 @@ public static class AllergyEndpoints
                 type = "Allergy",
                 iris = new Dictionary<string, string>
                 {
-                    ["hasPatient"] = $"urn:patient:{allergy.PatientId}",
+                    ["hasPatient"] = allergy.PatientId,
                     ["hasSubstance"] = $"rx:{allergy.Substance}",
                     ["hasSource"] = $"urn:org:{custodianId}",
                 },

@@ -3,7 +3,7 @@ namespace EHealth.Hospital.Models;
 public class AllergyRecord
 {
     public Guid Id { get; set; } = Guid.NewGuid();
-    public Guid PatientId { get; set; }
+    public string PatientId { get; set; } = default!;
     public string Substance { get; set; } = default!;  // e.g. "Penicillin"
     public string SnomedCode { get; set; } = default!; // code in CodeSystem, e.g. "372687004" or local "PCN-001"
     // Coding system the allergy is expressed in. "SNOMED-CT" is the governed/canonical

@@ -15,7 +15,7 @@ public static class LabResultEndpoints
         var group = app.MapGroup("/api/lab-results").WithTags("Lab Results")
             .RequireAuthorization(UiAccessToken.Policy);
 
-        group.MapGet("/patient/{patientId:guid}", async (Guid patientId, AppDbContext db) =>
+        group.MapGet("/patient/{patientId}", async (string patientId, AppDbContext db) =>
             await db.LabResults
                 .Where(r => r.PatientId == patientId)
                 .OrderByDescending(r => r.MeasuredAt)
@@ -23,8 +23,8 @@ public static class LabResultEndpoints
 
         group.MapPost("/", async (LabResult result, AppDbContext db, IHttpClientFactory http, IConfiguration config) =>
         {
-            if (result.PatientId == Guid.Empty)
-                return Results.BadRequest(new { error = "PatientId is required" });
+            if (!PatientDid.IsValid(result.PatientId))
+                return Results.BadRequest(new { error = $"PatientId must be a DID {PatientDid.Prefix}<uuid>" });
             if (string.IsNullOrWhiteSpace(result.LoincCode) || string.IsNullOrWhiteSpace(result.Metric))
                 return Results.BadRequest(new { error = "LoincCode and Metric are required" });
             if (string.IsNullOrWhiteSpace(result.Unit))
@@ -74,7 +74,7 @@ public static class LabResultEndpoints
                 type = "LabResult",
                 iris = new Dictionary<string, string>
                 {
-                    ["hasPatient"] = $"urn:patient:{result.PatientId}",
+                    ["hasPatient"] = result.PatientId,
                     ["hasSource"] = $"urn:org:{custodianId}",
                 },
                 literals = new Dictionary<string, string>

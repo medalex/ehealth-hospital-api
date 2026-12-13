@@ -9,7 +9,7 @@ public class AllergyEndpointsTests : IDisposable
 {
     private readonly TestFactory _factory = new();
     private readonly HttpClient _client;
-    private static readonly Guid PatientId = Guid.Parse("00000000-0000-0000-0000-000000000001");
+    private const string PatientId = "did:mfssia:patient:00000000-0000-0000-0000-000000000001";
 
     public AllergyEndpointsTests()
     {
@@ -36,7 +36,7 @@ public class AllergyEndpointsTests : IDisposable
     [Fact]
     public async Task GetAllergies_UnknownPatient_ReturnsEmptyList()
     {
-        var response = await _client.GetAsync($"/api/allergies/patient/{Guid.NewGuid()}");
+        var response = await _client.GetAsync($"/api/allergies/patient/{PatientDid.New()}");
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         var records = await response.Content.ReadFromJsonAsync<List<AllergyRecord>>();

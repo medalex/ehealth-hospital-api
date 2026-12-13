@@ -30,7 +30,7 @@ public static class ExternalAccessEndpoints
     });
 
     private static async Task<IReadOnlyList<(DateTime Time, object Record)>> LabResults(
-        IServiceProvider services, Guid patientId, string? metric, DateTime? start, DateTime? end)
+        IServiceProvider services, string patientId, string? metric, DateTime? start, DateTime? end)
     {
         var query = services.GetRequiredService<AppDbContext>().LabResults.Where(r => r.PatientId == patientId);
         if (metric is not null) query = query.Where(r => r.Metric == metric);

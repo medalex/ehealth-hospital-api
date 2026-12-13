@@ -17,7 +17,7 @@ public static class PrescriptionEndpoints
         group.MapGet("/", async (AppDbContext db) =>
             await db.Prescriptions.OrderByDescending(p => p.CreatedAt).ToListAsync());
 
-        group.MapGet("/patient/{patientId:guid}", async (Guid patientId, AppDbContext db) =>
+        group.MapGet("/patient/{patientId}", async (string patientId, AppDbContext db) =>
             await db.Prescriptions
                 .Where(p => p.PatientId == patientId)
                 .OrderByDescending(p => p.CreatedAt)
@@ -49,6 +49,8 @@ public static class PrescriptionEndpoints
             var doctor = await db.Doctors.FindAsync(doctorId);
             if (doctor is null)
                 return Results.BadRequest(new { error = "Doctor not found" });
+            if (!PatientDid.IsValid(req.PatientId))
+                return Results.BadRequest(new { error = $"PatientId must be a DID {PatientDid.Prefix}<uuid>" });
 
             // MFSSIA physician-access gate (ConsentAccessSet, ALL_MANDATORY):
             //   C-DOC-AUTH  — physician authenticated (in registry)
@@ -188,7 +190,7 @@ public static class PrescriptionEndpoints
     // (custodian = CustodianId). Returns access=false (with a reason) when the hospital has no custodian id,
     // MFSSIA is unreachable or either challenge fails.
     private static async Task<AccessDecision> CheckPhysicianAccess(
-        Guid doctorId, Guid patientId, IHttpClientFactory http, IConfiguration config)
+        Guid doctorId, string patientId, IHttpClientFactory http, IConfiguration config)
     {
         var custodianId = config[MfssiaAccessToken.CustodianConfigKey];
         if (string.IsNullOrWhiteSpace(custodianId))
@@ -199,7 +201,7 @@ public static class PrescriptionEndpoints
             var client = http.CreateClient();
             var resp = await client.PostAsJsonAsync(
                 $"{mfssiaUrl}/physician-access/check",
-                new { doctorId = doctorId.ToString(), patientId = patientId.ToString(), custodianId });
+                new { doctorId = doctorId.ToString(), patientId, custodianId });
 
             if (!resp.IsSuccessStatusCode)
                 return new AccessDecision(false, $"MFSSIA access check unavailable (HTTP {(int)resp.StatusCode})");
@@ -226,7 +228,7 @@ public static class PrescriptionEndpoints
     // Null → MFSSIA unavailable. Returns a valid (possibly empty) record otherwise.
     // MFSSIA gives it only to the doctor, on a consent that covers this hospital (see RecordReadQuery).
     private static async Task<LabRecordBundle?> FetchLabResults(
-        Guid doctorId, Guid patientId, IHttpClientFactory http, IConfiguration config)
+        Guid doctorId, string patientId, IHttpClientFactory http, IConfiguration config)
     {
         try
         {
@@ -460,7 +462,7 @@ public static class PrescriptionEndpoints
     // Fetches the patient allergy Merkle proof from MFSSIA (built from DKG allergies,
     // leaf bound to patientId). Null → prover falls back to the local allergy list.
     private static async Task<PatientRecordProof?> FetchPatientRecordProof(
-        Guid doctorId, Guid patientId, IHttpClientFactory http, IConfiguration config)
+        Guid doctorId, string patientId, IHttpClientFactory http, IConfiguration config)
     {
         try
         {
@@ -547,7 +549,7 @@ public static class PrescriptionEndpoints
 
     // DTOs for inter-service communication
     private record CreatePrescriptionRequest(
-        Guid DoctorId, Guid PatientId,
+        Guid DoctorId, string PatientId,
         int DrugId, string Dosage,
         int? WorkflowId);
 
@@ -569,7 +571,7 @@ public static class PrescriptionEndpoints
     private record ZkpProveRequest(
         string DoctorCredentialUal, string? DoctorCredentialHash,
         string? ValidCredentialRoot, string[]? CredentialSiblings, int[]? CredentialPathBits,
-        Guid PatientId, int[] DrugIds, string[] Dosages, int WorkflowId,
+        string PatientId, int[] DrugIds, string[] Dosages, int WorkflowId,
         long PrescriptionIssuedAt,
         string[] Allergies,
         string[]? Substances, string? PatientRecordRoot,
