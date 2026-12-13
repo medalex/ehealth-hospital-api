@@ -28,9 +28,10 @@ public static class AgentEndpoints
         });
 
         // Review a prescription before it is issued, in the name of the signed-in doctor. Issuing it stays
-        // POST /api/prescriptions.
+        // POST /api/prescriptions. The agent answers as the review runs (application/x-ndjson, one event per line);
+        // the events are passed on to the page line by line, so that the doctor sees the review as it happens.
         group.MapPost("/prescriptions/review", async (ReviewRequest req, ClaimsPrincipal user, IConfiguration config,
-            IHttpClientFactory http, CancellationToken ct) =>
+            IHttpClientFactory http, HttpContext context, CancellationToken ct) =>
         {
             if (!Enabled(config)) return Results.Ok(new { enabled = false });
             if (!PatientDid.IsValid(req.PatientId))
@@ -38,14 +39,19 @@ public static class AgentEndpoints
             if (!Medications.TryGetValue(req.DrugId, out var medication))
                 return Results.BadRequest(new { error = $"Unknown drug id {req.DrugId}" });
 
-            return await Call(() => http.CreateClient("review-agent").PostAsJsonAsync("api/reviews", new
+            using var request = new HttpRequestMessage(HttpMethod.Post, "api/reviews")
             {
-                doctorId = UiAccessToken.DoctorId(user).ToString(),
-                patientId = req.PatientId,
-                medication,
-                dosage = req.Dosage,
-                profile = config["ReviewAgent:Profile"] is { Length: > 0 } profile ? profile : null,
-            }, ct), ct);
+                Content = JsonContent.Create(new
+                {
+                    doctorId = UiAccessToken.DoctorId(user).ToString(),
+                    patientId = req.PatientId,
+                    medication,
+                    dosage = req.Dosage,
+                    profile = config["ReviewAgent:Profile"] is { Length: > 0 } profile ? profile : null,
+                }),
+            };
+            return await Call(() => http.CreateClient("review-agent").SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct),
+                ct, context);
         });
     }
 
@@ -65,7 +71,9 @@ public static class AgentEndpoints
         config.GetValue<bool>("ReviewAgent:Enabled") && !string.IsNullOrEmpty(config["ReviewAgent:Url"]);
 
     // The agent's answer with enabled: true; an error of the agent, or no answer, as 502 with its message.
-    private static async Task<IResult> Call(Func<Task<HttpResponseMessage>> send, CancellationToken ct)
+    // A stream of events (application/x-ndjson) is passed on to context line by line as it comes.
+    private static async Task<IResult> Call(Func<Task<HttpResponseMessage>> send, CancellationToken ct,
+        HttpContext? context = null)
     {
         HttpResponseMessage resp;
         try
@@ -77,6 +85,26 @@ public static class AgentEndpoints
             return Results.Json(new { error = $"Review agent unreachable: {e.Message}" }, statusCode: StatusCodes.Status502BadGateway);
         }
         using var _ = resp;
+        if (context is not null && resp.IsSuccessStatusCode && resp.Content.Headers.ContentType?.MediaType == "application/x-ndjson")
+        {
+            context.Response.ContentType = "application/x-ndjson; charset=utf-8";
+            context.Features.Get<Microsoft.AspNetCore.Http.Features.IHttpResponseBodyFeature>()?.DisableBuffering();
+            try
+            {
+                using var reader = new StreamReader(await resp.Content.ReadAsStreamAsync(ct));
+                while (await reader.ReadLineAsync(ct) is { } line)
+                {
+                    await context.Response.WriteAsync(line + "\n", ct);
+                    await context.Response.Body.FlushAsync(ct);
+                }
+            }
+            catch (Exception e) when (e is IOException or HttpRequestException && !ct.IsCancellationRequested)
+            {
+                var error = new JsonObject { ["type"] = "error", ["summary"] = $"connection to the review agent lost: {e.Message}", ["error"] = e.Message };
+                await context.Response.WriteAsync(error.ToJsonString() + "\n", CancellationToken.None);
+            }
+            return Results.Empty;
+        }
         var text = await resp.Content.ReadAsStringAsync(ct);
         JsonNode? body = null;
         try { body = string.IsNullOrEmpty(text) ? null : JsonNode.Parse(text); } catch (System.Text.Json.JsonException) { }
