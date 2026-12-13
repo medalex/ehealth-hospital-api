@@ -1,12 +1,12 @@
+using System.Net.Http.Json;
 using System.Security.Claims;
-using EHealth.Hospital.Agent;
-using Microsoft.Extensions.AI;
-using Microsoft.Extensions.Options;
+using System.Text.Json.Nodes;
 
 namespace EHealth.Hospital.Endpoints;
 
-// The review agent, switched on and off by configuration (Agent:Enabled). Switched off, a prescription is
-// checked by the ZKP rules alone; switched on, the physician can have it reviewed before issuing it.
+// The review agent: a service of its own (another vendor's), which the hospital calls with its key. Switched on and
+// off by configuration (ReviewAgent:Enabled). Switched off, a prescription is checked by the ZKP rules alone;
+// switched on, the physician can have it reviewed before issuing it.
 public static class AgentEndpoints
 {
     // The medications of the demo by drug id, as the policies name them.
@@ -20,65 +20,71 @@ public static class AgentEndpoints
         var group = app.MapGroup("/api").WithTags("Review agent").RequireAuthorization(UiAccessToken.Policy);
 
         // Whether the agent is on, and on which provider and model.
-        group.MapGet("/agent", (IOptions<AgentOptions> options) =>
+        group.MapGet("/agent", async (IConfiguration config, IHttpClientFactory http, CancellationToken ct) =>
         {
-            var o = options.Value;
-            return o.Enabled
-                ? Results.Ok(new { enabled = true, provider = o.Provider, model = ChatClientFactory.ModelOf(o), condition = o.Condition.ToString() })
-                : Results.Ok(new { enabled = false });
+            if (!Enabled(config)) return Results.Ok(new { enabled = false });
+            return await Call(() => http.CreateClient("review-agent").GetAsync("api/agent", ct), ct);
         });
 
-        // Review a prescription before it is issued. Issuing it stays POST /api/prescriptions.
-        group.MapPost("/prescriptions/review", async (ReviewRequest req, ClaimsPrincipal user,
-            IOptions<AgentOptions> options, IHttpClientFactory http, IConfiguration config, CancellationToken ct) =>
+        // Review a prescription before it is issued, in the name of the signed-in doctor. Issuing it stays
+        // POST /api/prescriptions.
+        group.MapPost("/prescriptions/review", async (ReviewRequest req, ClaimsPrincipal user, IConfiguration config,
+            IHttpClientFactory http, CancellationToken ct) =>
         {
-            var o = options.Value;
-            if (!o.Enabled) return Results.Ok(new { enabled = false });
+            if (!Enabled(config)) return Results.Ok(new { enabled = false });
             if (!PatientDid.IsValid(req.PatientId))
                 return Results.BadRequest(new { error = $"PatientId must be a DID {PatientDid.Prefix}<uuid>" });
             if (!Medications.TryGetValue(req.DrugId, out var medication))
                 return Results.BadRequest(new { error = $"Unknown drug id {req.DrugId}" });
 
-            IChatClient chat;
-            try
+            return await Call(() => http.CreateClient("review-agent").PostAsJsonAsync("api/reviews", new
             {
-                chat = ChatClientFactory.Create(o);
-            }
-            catch (InvalidOperationException e)
-            {
-                return Results.Json(new { error = e.Message }, statusCode: 503);
-            }
-
-            using (chat)
-            {
-                var mfssia = new MfssiaClient(http.CreateClient("agent-mfssia"));
-                var agent = new ReviewAgent(chat, o, mfssia, http.CreateClient("agent-sources"));
-                var result = await agent.ReviewAsync(UiAccessToken.DoctorId(user), req.PatientId, medication, req.Dosage, ct);
-                return Results.Ok(new
-                {
-                    enabled = true,
-                    provider = o.Provider,
-                    model = ChatClientFactory.ModelOf(o),
-                    condition = o.Condition.ToString(),
-                    result.Finished,
-                    result.Answer,
-                    result.FinishReason,
-                    result.Steps,
-                });
-            }
+                doctorId = UiAccessToken.DoctorId(user).ToString(),
+                patientId = req.PatientId,
+                medication,
+                dosage = req.Dosage,
+            }, ct), ct);
         });
     }
 
-    // Registers the agent's configuration and the HTTP clients of its tools.
+    // Registers the HTTP client of the agent: its URL and the hospital's key (ReviewAgent:Url, ReviewAgent:Key).
     public static void AddReviewAgent(this IServiceCollection services, IConfiguration config)
     {
-        services.Configure<AgentOptions>(config.GetSection(AgentOptions.Section));
-        services.AddHttpClient("agent-mfssia", c =>
+        services.AddHttpClient("review-agent", c =>
         {
-            c.BaseAddress = new Uri((config["MfssiaUrl"] ?? MfssiaClient.DefaultBaseUrl).TrimEnd('/') + "/");
-            c.Timeout = TimeSpan.FromSeconds(120);
+            if (config["ReviewAgent:Url"] is { Length: > 0 } url) c.BaseAddress = new Uri(url.TrimEnd('/') + "/");
+            if (config["ReviewAgent:Key"] is { Length: > 0 } key) c.DefaultRequestHeaders.Authorization = new("Bearer", key);
+            // A review is many model calls.
+            c.Timeout = TimeSpan.FromMinutes(10);
         });
-        services.AddHttpClient("agent-sources");
+    }
+
+    private static bool Enabled(IConfiguration config) =>
+        config.GetValue<bool>("ReviewAgent:Enabled") && !string.IsNullOrEmpty(config["ReviewAgent:Url"]);
+
+    // The agent's answer with enabled: true; an error of the agent, or no answer, as 502 with its message.
+    private static async Task<IResult> Call(Func<Task<HttpResponseMessage>> send, CancellationToken ct)
+    {
+        HttpResponseMessage resp;
+        try
+        {
+            resp = await send();
+        }
+        catch (Exception e) when (e is HttpRequestException || (e is TaskCanceledException && !ct.IsCancellationRequested))
+        {
+            return Results.Json(new { error = $"Review agent unreachable: {e.Message}" }, statusCode: StatusCodes.Status502BadGateway);
+        }
+        using var _ = resp;
+        var text = await resp.Content.ReadAsStringAsync(ct);
+        JsonNode? body = null;
+        try { body = string.IsNullOrEmpty(text) ? null : JsonNode.Parse(text); } catch (System.Text.Json.JsonException) { }
+        if (!resp.IsSuccessStatusCode)
+            return Results.Json(new { error = $"Review agent: {body?["error"]?.ToString() ?? (string.IsNullOrEmpty(text) ? $"HTTP {(int)resp.StatusCode}" : text)}" },
+                statusCode: StatusCodes.Status502BadGateway);
+        if (body is not JsonObject answer)
+            return Results.Json(new { error = "Review agent: the answer is not a JSON object" }, statusCode: StatusCodes.Status502BadGateway);
+        answer["enabled"] = true;
+        return Results.Json(answer);
     }
 
     private record ReviewRequest(string PatientId, int DrugId, string Dosage);
