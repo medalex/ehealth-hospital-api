@@ -52,7 +52,8 @@ public static class PrescriptionEndpoints
 
             // MFSSIA physician-access gate (ConsentAccessSet, ALL_MANDATORY):
             //   C-DOC-AUTH  — physician authenticated (in registry)
-            //   C-DOC-AUTHZ — patient consent in DKG covers physician's organization
+            //   C-DOC-AUTHZ — patient consent in DKG covers physician's organization and, as custodian, this
+            //                 hospital: the prescription reads the patient's records the hospital holds
             var access = await CheckPhysicianAccess(doctorId, req.PatientId, http, config);
             if (!access.Access)
                 return Results.Json(new { error = access.Reason }, statusCode: 403);
@@ -71,7 +72,7 @@ public static class PrescriptionEndpoints
                 return Results.Json(termConflict, statusCode: 409);
 
             // Fetch lab record (root + membership proofs) from the MFSSIA lab-record registry.
-            var lab = await FetchLabResults(req.PatientId, http, config);
+            var lab = await FetchLabResults(doctorId, req.PatientId, http, config);
             if (lab is null)
                 return Results.Json(
                     new { error = "MFSSIA lab-record registry unavailable" },
@@ -97,7 +98,7 @@ public static class PrescriptionEndpoints
 
             // Fetch the patient-record Merkle proof from MFSSIA (allergy tree built from DKG,
             // leaf bound to patientId). MFSSIA is authoritative — required, no local fallback.
-            var recordProof = await FetchPatientRecordProof(req.PatientId, http, config);
+            var recordProof = await FetchPatientRecordProof(doctorId, req.PatientId, http, config);
             if (recordProof is null)
                 return Results.Json(
                     new { error = "MFSSIA patient-record registry unavailable — cannot anchor patient allergies" },
@@ -183,18 +184,22 @@ public static class PrescriptionEndpoints
         });
     }
 
-    // Runs the MFSSIA ConsentAccessSet gate for the physician↔patient pair.
-    // Returns access=false (with a reason) when MFSSIA is unreachable or either challenge fails.
+    // Runs the MFSSIA ConsentAccessSet gate for the physician↔patient pair, on the records this hospital holds
+    // (custodian = CustodianId). Returns access=false (with a reason) when the hospital has no custodian id,
+    // MFSSIA is unreachable or either challenge fails.
     private static async Task<AccessDecision> CheckPhysicianAccess(
         Guid doctorId, Guid patientId, IHttpClientFactory http, IConfiguration config)
     {
+        var custodianId = config[MfssiaAccessToken.CustodianConfigKey];
+        if (string.IsNullOrWhiteSpace(custodianId))
+            return new AccessDecision(false, $"The hospital has no {MfssiaAccessToken.CustodianConfigKey}: access cannot be checked");
         try
         {
             var mfssiaUrl = Mfssia.BaseUrl(config);
             var client = http.CreateClient();
             var resp = await client.PostAsJsonAsync(
                 $"{mfssiaUrl}/physician-access/check",
-                new { doctorId = doctorId.ToString(), patientId = patientId.ToString() });
+                new { doctorId = doctorId.ToString(), patientId = patientId.ToString(), custodianId });
 
             if (!resp.IsSuccessStatusCode)
                 return new AccessDecision(false, $"MFSSIA access check unavailable (HTTP {(int)resp.StatusCode})");
@@ -219,14 +224,16 @@ public static class PrescriptionEndpoints
     // Lab measurements + Merkle proofs are read from the DKG-backed MFSSIA lab-record
     // registry, so the value the ZKP uses is bound to the committed lab record.
     // Null → MFSSIA unavailable. Returns a valid (possibly empty) record otherwise.
+    // MFSSIA gives it only to the doctor, on a consent that covers this hospital (see RecordReadQuery).
     private static async Task<LabRecordBundle?> FetchLabResults(
-        Guid patientId, IHttpClientFactory http, IConfiguration config)
+        Guid doctorId, Guid patientId, IHttpClientFactory http, IConfiguration config)
     {
         try
         {
             var mfssiaUrl = Mfssia.BaseUrl(config);
             var client = http.CreateClient();
-            var root = await client.GetFromJsonAsync<JsonElement>($"{mfssiaUrl}/lab-record/{patientId}");
+            var root = await client.GetFromJsonAsync<JsonElement>(
+                $"{mfssiaUrl}/lab-record/{patientId}{RecordReadQuery(doctorId, config)}");
 
             // The payload is { labRecordRoot, measurements: [...] }.
             if (!Mfssia.TryUnwrap(root, out var data)) return null;
@@ -445,17 +452,22 @@ public static class PrescriptionEndpoints
         catch { return null; }
     }
 
+    // MFSSIA gives a patient's record proofs only to a doctor whose access it grants: the doctor, and the
+    // custodian the consent must cover, this hospital (CustodianId), as in CheckPhysicianAccess.
+    private static string RecordReadQuery(Guid doctorId, IConfiguration config) =>
+        $"?doctorId={doctorId}&custodianId={Uri.EscapeDataString(config[MfssiaAccessToken.CustodianConfigKey] ?? "")}";
+
     // Fetches the patient allergy Merkle proof from MFSSIA (built from DKG allergies,
     // leaf bound to patientId). Null → prover falls back to the local allergy list.
     private static async Task<PatientRecordProof?> FetchPatientRecordProof(
-        Guid patientId, IHttpClientFactory http, IConfiguration config)
+        Guid doctorId, Guid patientId, IHttpClientFactory http, IConfiguration config)
     {
         try
         {
             var mfssiaUrl = Mfssia.BaseUrl(config);
             var client = http.CreateClient();
             var env = await client.GetFromJsonAsync<PatientRecordEnvelope>(
-                $"{mfssiaUrl}/patient-record/{patientId}/proof");
+                $"{mfssiaUrl}/patient-record/{patientId}/proof{RecordReadQuery(doctorId, config)}");
             return env?.Data;
         }
         catch { return null; }
